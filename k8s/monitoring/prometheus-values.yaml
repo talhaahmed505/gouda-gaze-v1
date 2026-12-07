@@ -61,7 +61,16 @@ prometheus-pushgateway:
   enabled: false
 
 scrapeConfigs:
-  # kept: prometheus, kubernetes-nodes (kubelet, PVC usage), kubernetes-nodes-cadvisor
+  # kept: prometheus, kubernetes-nodes (kubelet, PVC usage), kubernetes-nodes-cadvisor.
+  # Add a "node" label to kubelet and cAdvisor series (dashboards filter on it).
+  kubernetes-nodes:
+    post_relabel_configs: |
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+  kubernetes-nodes-cadvisor:
+    post_relabel_configs: |
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
   kubernetes-api-servers:
     enabled: false
   kubernetes-service-endpoints:

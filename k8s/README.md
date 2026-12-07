@@ -28,6 +28,7 @@ gouda/pvc.yaml            local volume for instance/, snapshots/, logs/
 gouda/gouda-gaze.yaml     app + go2rtc Deployment
 monitoring/prometheus-values.yaml   Helm values: Prometheus, Alertmanager, kube-state-metrics, node-exporter
 monitoring/grafana-values.yaml      Helm values: Grafana, datasources, node/container dashboards
+monitoring/dashboards/              our own Grafana dashboards (JSON) + kustomization that ships them as ConfigMaps
 ```
 
 ## Phase 1: prep
@@ -168,12 +169,20 @@ kubectl -n talha-monitoring get pods -o wide
 
 Rerun the same commands after editing a values file.
 
+Our own dashboards (folder **Gouda Gaze**):
+
+```bash
+kubectl apply --server-side -k ~/k8s/monitoring/dashboards
+```
+
+Grafana's sidecar picks up the ConfigMaps within a minute; rerun after editing a JSON file.
+
 ### 12. What gets collected
 
 | Source | Job | Gives |
 |---|---|---|
 | node-exporter (host port **9101**; miles' copy holds 9100) | `node-exporter` | CPU, memory, disk, network, temperature per node |
-| kubelet cAdvisor | `kubernetes-nodes-cadvisor` | CPU, memory, network per container |
+| kubelet cAdvisor | `kubernetes-nodes-cadvisor` | CPU, memory, network per container (relabelled with `node`) |
 | kubelet | `kubernetes-nodes` | PVC usage (`kubelet_volume_stats_*`) |
 | kube-state-metrics | `kube-state-metrics` | pod placement, restarts, OOM kills, readiness |
 | Prometheus | `prometheus` | itself |
@@ -185,7 +194,20 @@ Prometheus servers do not scrape ours.
 
 ### 13. Grafana
 
-Open `http://44.41.5.120:30300` and log in as `admin`. The **Infrastructure** folder has:
+Open `http://44.41.5.120:30300` and log in as `admin`.
+
+**Gouda Gaze / Hardware** (`/d/gouda-hardware`) covers the three OptiPlex nodes, filterable by node:
+
+- overview: node-exporter up, uptime, CPU busy, memory used, root disk used, pods per node,
+  CPU package / NVMe / ambient temperature, CPU fan speed, and a hardware inventory table
+- CPU: busy %, load per thread, time by mode (user, system, iowait, ...)
+- memory: used %, used vs cache, memory pressure (PSI)
+- disk: NVMe throughput and busy %, filesystem used %
+- network: physical NIC traffic, errors and drops (Calico interfaces excluded)
+- thermals and fans: CPU package, NVMe, ambient and memory sensors, hottest core, fan RPM
+- pod placement: pods per node and a table of every `talha-*` pod with its node
+
+The **Infrastructure** folder has community dashboards:
 
 - **Node Exporter Full**: per-node CPU, memory, disk, network, temperature
 - **Kubernetes / Views / Global, Namespaces, Nodes, Pods**: per-pod CPU, memory,
