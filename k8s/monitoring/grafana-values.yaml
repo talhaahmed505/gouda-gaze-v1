@@ -1,0 +1,102 @@
+# grafana/grafana 10.5.15, release "talha-grafana" in talha-monitoring.
+# Reached at http://44.41.5.120:30300 (NodePort; any node IP works).
+# Admin login comes from the talha-grafana-admin Secret (see k8s/README.md).
+
+nodeSelector:
+  kubernetes.io/hostname: k8s-c2213-worker2
+
+service:
+  type: NodePort
+  port: 80
+  nodePort: 30300
+
+admin:
+  existingSecret: talha-grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+
+persistence:
+  enabled: true
+  storageClassName: openebs-hostpath
+  size: 2Gi
+
+# Only needs to read ConfigMaps in its own namespace.
+rbac:
+  namespaced: true
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits:   { memory: 512Mi }
+
+grafana.ini:
+  analytics:
+    reporting_enabled: false
+    check_for_updates: false
+  users:
+    allow_sign_up: false
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        url: http://talha-prometheus-server.talha-monitoring.svc
+        access: proxy
+        isDefault: true
+        jsonData:
+          timeInterval: 30s
+      - name: Alertmanager
+        uid: alertmanager
+        type: alertmanager
+        url: http://talha-prometheus-alertmanager.talha-monitoring.svc:9093
+        access: proxy
+        jsonData:
+          implementation: prometheus
+          handleGrafanaManagedAlerts: false
+
+# Our own dashboards (phase 5) are ConfigMaps labelled grafana_dashboard=1.
+sidecar:
+  dashboards:
+    enabled: true
+    label: grafana_dashboard
+    labelValue: "1"
+    folderAnnotation: grafana_folder
+    provider:
+      foldersFromFilesStructure: true
+
+# Community dashboards for nodes and containers, downloaded at startup.
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: infrastructure
+        folder: Infrastructure
+        type: file
+        disableDeletion: true
+        options:
+          path: /var/lib/grafana/dashboards/infrastructure
+
+dashboards:
+  infrastructure:
+    node-exporter-full:
+      gnetId: 1860
+      revision: 46
+      datasource: Prometheus
+    k8s-views-global:
+      gnetId: 15757
+      revision: 47
+      datasource: Prometheus
+    k8s-views-namespaces:
+      gnetId: 15758
+      revision: 48
+      datasource: Prometheus
+    k8s-views-nodes:
+      gnetId: 15759
+      revision: 40
+      datasource: Prometheus
+    k8s-views-pods:
+      gnetId: 15760
+      revision: 43
+      datasource: Prometheus

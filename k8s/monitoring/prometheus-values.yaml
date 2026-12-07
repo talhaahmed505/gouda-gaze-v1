@@ -1,0 +1,105 @@
+# prometheus-community/prometheus 31.0.2, release "talha-prometheus" in talha-monitoring.
+# Prometheus server, Alertmanager, kube-state-metrics and node-exporter.
+#
+# Shared cluster: this chart has no operator and no CRDs, so it cannot clash with
+# kevin's kube-prometheus-stack. Annotation-based discovery is off, so we only
+# scrape our own exporters, and our exporters carry no scrape annotations, so
+# other people's Prometheus servers do not pick them up.
+
+server:
+  nodeSelector:
+    kubernetes.io/hostname: k8s-c2213-worker2
+  global:
+    scrape_interval: 30s
+    evaluation_interval: 30s
+  retention: 7d
+  retentionSize: 9GB
+  extraFlags:
+    - web.enable-lifecycle
+    - web.enable-remote-write-receiver   # Loki recording rules write here (phase 5)
+  persistentVolume:
+    enabled: true
+    storageClass: openebs-hostpath
+    size: 10Gi
+  resources:
+    requests: { cpu: 200m, memory: 512Mi }
+    limits:   { memory: 2Gi }
+
+alertmanager:
+  enabled: true
+  nodeSelector:
+    kubernetes.io/hostname: k8s-c2213-worker2
+  persistence:
+    enabled: true
+    storageClass: openebs-hostpath
+    size: 1Gi
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits:   { memory: 128Mi }
+  # No external receiver: alerts are visible in the Alertmanager UI and Grafana.
+
+kube-state-metrics:
+  nodeSelector:
+    kubernetes.io/hostname: k8s-c2213-worker2
+  prometheusScrape: false
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits:   { memory: 256Mi }
+
+prometheus-node-exporter:
+  # Runs on every node, master included (the chart tolerates all taints).
+  # Port 9100 is taken by miles' node-exporter on the host network.
+  prometheusScrape: false
+  service:
+    port: 9101
+    targetPort: 9101
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits:   { memory: 128Mi }
+
+prometheus-pushgateway:
+  enabled: false
+
+scrapeConfigs:
+  # kept: prometheus, kubernetes-nodes (kubelet, PVC usage), kubernetes-nodes-cadvisor
+  kubernetes-api-servers:
+    enabled: false
+  kubernetes-service-endpoints:
+    enabled: false
+  kubernetes-service-endpoints-slow:
+    enabled: false
+  prometheus-pushgateway:
+    enabled: false
+  kubernetes-services:
+    enabled: false
+  kubernetes-pods:
+    enabled: false
+  kubernetes-pods-slow:
+    enabled: false
+
+extraScrapeConfigs: |
+  - job_name: node-exporter
+    kubernetes_sd_configs:
+      - role: endpointslice
+        namespaces:
+          names: [talha-monitoring]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name]
+        action: keep
+        regex: talha-prometheus-prometheus-node-exporter
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        target_label: node
+
+  - job_name: kube-state-metrics
+    honor_labels: true
+    kubernetes_sd_configs:
+      - role: endpointslice
+        namespaces:
+          names: [talha-monitoring]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name]
+        action: keep
+        regex: talha-prometheus-kube-state-metrics
+      - source_labels: [__meta_kubernetes_endpointslice_port_name]
+        action: keep
+        regex: http

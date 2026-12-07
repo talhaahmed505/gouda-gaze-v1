@@ -1,19 +1,19 @@
 # Gouda Gaze on Kubernetes
 
 Gouda Gaze runs unchanged as one pod on worker1, against a fake camera on worker2.
-Monitoring (phases 3-6) will live in `talha-monitoring`.
+Metrics, dashboards and (later) logs and alerts live in `talha-monitoring` on worker2.
 
 | Node | IP | Runs |
 |---|---|---|
 | k8s-c2213-master | 44.41.5.100 | control plane; `kubectl` and `helm` are run here |
 | k8s-c2213-worker1 | 44.41.5.110 | `gouda-gaze` pod (app + go2rtc), host network, local volume |
-| k8s-c2213-worker2 | 44.41.5.120 | `fake-camera` pod (api + mediamtx + looper) |
+| k8s-c2213-worker2 | 44.41.5.120 | `fake-camera` pod; Prometheus, Alertmanager, kube-state-metrics, Grafana |
 
 | Namespace | Contents |
 |---|---|
 | `talha-gouda` | app pod, ConfigMaps, Secret, PVC |
 | `talha-camera` | fake camera |
-| `talha-monitoring` | observability stack (later phases) |
+| `talha-monitoring` | Prometheus, Alertmanager, kube-state-metrics, node-exporter (all nodes), Grafana |
 
 ## Files
 
@@ -26,6 +26,8 @@ camera/fake-camera.yaml   fake camera Deployment + Service (80 -> 8080, 554 -> 8
 gouda/config.yaml         app settings ConfigMap + go2rtc.yaml ConfigMap
 gouda/pvc.yaml            local volume for instance/, snapshots/, logs/
 gouda/gouda-gaze.yaml     app + go2rtc Deployment
+monitoring/prometheus-values.yaml   Helm values: Prometheus, Alertmanager, kube-state-metrics, node-exporter
+monitoring/grafana-values.yaml      Helm values: Grafana, datasources, node/container dashboards
 ```
 
 ## Phase 1: prep
@@ -123,6 +125,77 @@ On worker1, go2rtc should be listening on 8555 TCP and UDP:
 
 ```bash
 sudo ss -lntup | grep -E ':(1122|1984|8555)\b'
+```
+
+## Phase 3: metrics
+
+Plain Helm charts, no operator and no CRDs, so nothing clashes with the
+kube-prometheus-stack already on the cluster. Cluster-wide objects are only the
+ClusterRoles/Bindings `talha-prometheus-server` and `talha-prometheus-kube-state-metrics`.
+
+### 9. Helm repos (once)
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo add grafana https://grafana.github.io/helm-charts
+helm repo update
+```
+
+### 10. Grafana admin login
+
+```bash
+kubectl -n talha-monitoring create secret generic talha-grafana-admin \
+  --from-literal=admin-user=admin \
+  --from-literal=admin-password="$(openssl rand -base64 18)"
+```
+
+Read it back later with:
+
+```bash
+kubectl -n talha-monitoring get secret talha-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
+```
+
+### 11. Install
+
+```bash
+cd ~/k8s/monitoring
+helm upgrade --install talha-prometheus prometheus-community/prometheus --version 31.0.2 \
+  -n talha-monitoring -f prometheus-values.yaml --wait
+helm upgrade --install talha-grafana grafana/grafana --version 10.5.15 \
+  -n talha-monitoring -f grafana-values.yaml --wait
+kubectl -n talha-monitoring get pods -o wide
+```
+
+Rerun the same commands after editing a values file.
+
+### 12. What gets collected
+
+| Source | Job | Gives |
+|---|---|---|
+| node-exporter (host port **9101**; miles' copy holds 9100) | `node-exporter` | CPU, memory, disk, network, temperature per node |
+| kubelet cAdvisor | `kubernetes-nodes-cadvisor` | CPU, memory, network per container |
+| kubelet | `kubernetes-nodes` | PVC usage (`kubelet_volume_stats_*`) |
+| kube-state-metrics | `kube-state-metrics` | pod placement, restarts, OOM kills, readiness |
+| Prometheus | `prometheus` | itself |
+
+Scrape interval 30 s, retention 7 days (capped at 9 GB on a 10 Gi volume).
+Annotation-based discovery is off, so other people's services are not scraped,
+and our exporters carry no `prometheus.io/scrape` annotation, so other people's
+Prometheus servers do not scrape ours.
+
+### 13. Grafana
+
+Open `http://44.41.5.120:30300` and log in as `admin`. The **Infrastructure** folder has:
+
+- **Node Exporter Full**: per-node CPU, memory, disk, network, temperature
+- **Kubernetes / Views / Global, Namespaces, Nodes, Pods**: per-pod CPU, memory,
+  restarts and which node each pod runs on
+
+Prometheus, Alertmanager and kube-state-metrics are internal only. To look at them:
+
+```bash
+kubectl -n talha-monitoring port-forward svc/talha-prometheus-server 9090:80
+kubectl -n talha-monitoring port-forward svc/talha-prometheus-alertmanager 9093:9093
 ```
 
 ## Fake camera failure switch
