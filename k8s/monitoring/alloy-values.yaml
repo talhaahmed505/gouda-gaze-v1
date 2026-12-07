@@ -1,0 +1,92 @@
+# grafana/alloy 1.16.0, release "talha-alloy" in talha-monitoring.
+# Ships container stdout/stderr to Loki: go2rtc, the fake camera, the monitoring
+# stack and system pods. The Gouda Gaze app's own logs come from its log files via
+# the sidecar in the app pod (k8s/gouda/alloy-sidecar.yaml), so its stdout is skipped.
+#
+# One replica reads logs through the Kubernetes API (loki.source.kubernetes), so it
+# needs no host paths, no privileged access and no DaemonSet. Only our namespaces
+# and the system namespaces are read; other users' namespaces are not.
+
+crds:
+  create: false        # podlogs.monitoring.grafana.com already exists (OpenEBS's Alloy)
+
+controller:
+  type: deployment
+  replicas: 1
+  nodeSelector:
+    kubernetes.io/hostname: k8s-c2213-worker2
+
+alloy:
+  clustering:
+    enabled: false
+  mounts:
+    varlog: false
+    dockercontainers: false
+  resources:
+    requests: { cpu: 20m, memory: 96Mi }
+    limits:   { memory: 384Mi }
+  configMap:
+    create: true
+    content: |
+      discovery.kubernetes "pods" {
+        role = "pod"
+        namespaces {
+          names = ["talha-gouda", "talha-camera", "talha-monitoring", "kube-system", "calico-system"]
+        }
+      }
+
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+
+        // The app container's logs come from its files (sidecar); skip its stdout.
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
+          regex         = "talha-gouda;app"
+          action        = "drop"
+        }
+        // Only running containers.
+        rule {
+          source_labels = ["__meta_kubernetes_pod_phase"]
+          regex         = "Pending|Succeeded|Failed|Unknown"
+          action        = "drop"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_node_name"]
+          target_label  = "node"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
+          separator     = "/"
+          target_label  = "job"
+        }
+        rule {
+          target_label = "source"
+          replacement  = "stdout"
+        }
+      }
+
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.write.loki.receiver]
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url = "http://talha-loki.talha-monitoring.svc:3100/loki/api/v1/push"
+        }
+      }
+
+serviceMonitor:
+  enabled: false

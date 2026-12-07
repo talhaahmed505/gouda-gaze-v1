@@ -1,19 +1,19 @@
 # Gouda Gaze on Kubernetes
 
 Gouda Gaze runs unchanged as one pod on worker1, against a fake camera on worker2.
-Metrics, dashboards and (later) logs and alerts live in `talha-monitoring` on worker2.
+Metrics, dashboards, logs and (later) alerts live in `talha-monitoring` on worker2.
 
 | Node | IP | Runs |
 |---|---|---|
 | k8s-c2213-master | 44.41.5.100 | control plane; `kubectl` and `helm` are run here |
-| k8s-c2213-worker1 | 44.41.5.110 | `gouda-gaze` pod (app + go2rtc), host network, local volume |
-| k8s-c2213-worker2 | 44.41.5.120 | `fake-camera` pod; Prometheus, Alertmanager, kube-state-metrics, Grafana |
+| k8s-c2213-worker1 | 44.41.5.110 | `gouda-gaze` pod (app + go2rtc + Alloy log sidecar), host network, local volume |
+| k8s-c2213-worker2 | 44.41.5.120 | `fake-camera` pod; Prometheus, Alertmanager, kube-state-metrics, Grafana, Loki, Alloy |
 
 | Namespace | Contents |
 |---|---|
 | `talha-gouda` | app pod, ConfigMaps, Secret, PVC |
 | `talha-camera` | fake camera |
-| `talha-monitoring` | Prometheus, Alertmanager, kube-state-metrics, node-exporter (all nodes), Grafana |
+| `talha-monitoring` | Prometheus, Alertmanager, kube-state-metrics, node-exporter (all nodes), Grafana, Loki, Alloy |
 
 ## Files
 
@@ -25,10 +25,13 @@ camera/gouda-heart.jpg    picture the fake camera streams and returns as snapsho
 camera/fake-camera.yaml   fake camera Deployment + Service (80 -> 8080, 554 -> 8554)
 gouda/config.yaml         app settings ConfigMap + go2rtc.yaml ConfigMap
 gouda/pvc.yaml            local volume for instance/, snapshots/, logs/
-gouda/gouda-gaze.yaml     app + go2rtc Deployment
+gouda/gouda-gaze.yaml     app + go2rtc + Alloy sidecar Deployment
+gouda/alloy-sidecar.yaml  Alloy config: tail the app's log files into Loki
 monitoring/prometheus-values.yaml   Helm values: Prometheus, Alertmanager, kube-state-metrics, node-exporter
 monitoring/grafana-values.yaml      Helm values: Grafana, datasources, node/container dashboards
 monitoring/dashboards/              our own Grafana dashboards (JSON) + kustomization that ships them as ConfigMaps
+monitoring/loki-values.yaml         Helm values: Loki single binary, 7-day retention, ruler
+monitoring/alloy-values.yaml        Helm values: Alloy collecting container stdout via the Kubernetes API
 ```
 
 ## Phase 1: prep
@@ -219,6 +222,69 @@ Prometheus, Alertmanager and kube-state-metrics are internal only. To look at th
 kubectl -n talha-monitoring port-forward svc/talha-prometheus-server 9090:80
 kubectl -n talha-monitoring port-forward svc/talha-prometheus-alertmanager 9093:9093
 ```
+
+## Phase 4: logs
+
+Logs go to Loki (internal only, not a Grafana datasource). Two collectors:
+
+| Collector | Where | Collects | `source` label |
+|---|---|---|---|
+| Alloy sidecar | in the `gouda-gaze` pod | the app's log files: `http`, `auth`, `ptz`, `privacy`, `app` (`app-error.log` is a duplicate and skipped) | `logfile` |
+| Alloy (`talha-alloy`) | 1 pod on worker2 | stdout of every container in `talha-gouda` (except the app), `talha-camera`, `talha-monitoring`, `kube-system`, `calico-system` | `stdout` |
+
+All logs are kept **7 days** (`retention_period: 168h`, deleted by the compactor).
+Lines older than 7 days are refused, so on its first start the collector logs a few
+`timestamp too old` errors for old system-pod history; that is expected.
+
+### 14. Install
+
+```bash
+cd ~/k8s/monitoring
+helm upgrade --install talha-loki grafana/loki --version 7.7.0 \
+  -n talha-monitoring -f loki-values.yaml --wait
+helm upgrade --install talha-alloy grafana/alloy --version 1.16.0 \
+  -n talha-monitoring -f alloy-values.yaml --wait
+cd ~/k8s
+kubectl apply -f gouda/alloy-sidecar.yaml -f gouda/gouda-gaze.yaml   # restarts the app pod
+```
+
+### 15. How the app's log files are parsed
+
+- Entries start with `YYYY-MM-DD HH:MM:SS |`; continuation lines (SDP dumps) are joined to their entry.
+- `DEBUG` entries are dropped.
+- Timestamps are read as UTC (the pod runs with `TZ=UTC`).
+- Labels: `logger` (from the file name) and `level`. `http.log` has no level, so it is
+  derived from the status code: 5xx `ERROR`, 4xx `WARNING`, otherwise `INFO`.
+- User, IP, route and event names stay in the line; filter them with LogQL at query time.
+- Read positions are kept on the app volume (`alloy/`), so a restart does not re-send lines.
+- The sidecar's admin page listens on `127.0.0.1:12346` on worker1 (12345 is taken).
+
+### 16. Reading logs
+
+Loki has no web UI of its own; query its HTTP API from the master:
+
+```bash
+kubectl -n talha-monitoring port-forward svc/talha-loki 3100:3100 &
+
+# last hour of HTTP requests
+curl -s -G localhost:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={logger="http"}' --data-urlencode since=1h --data-urlencode limit=20
+
+# failed logins
+curl -s -G localhost:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={logger="auth"} |= "LOGIN_FAILURE"' --data-urlencode since=24h
+
+# fake camera API requests (stdout)
+curl -s -G localhost:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={namespace="talha-camera", container="api"}' --data-urlencode since=15m
+
+# available labels / values
+curl -s localhost:3100/loki/api/v1/labels
+curl -s localhost:3100/loki/api/v1/label/job/values
+```
+
+With [`logcli`](https://grafana.com/docs/loki/latest/query/logcli/) installed:
+`logcli query --addr=http://localhost:3100 --since=1h '{logger="http"}'`.
 
 ## Fake camera failure switch
 

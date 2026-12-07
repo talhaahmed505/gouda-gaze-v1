@@ -20,6 +20,11 @@ persistence:
   storageClassName: openebs-hostpath
   size: 2Gi
 
+# The chart's root "chown" init step fails on this volume once Grafana has created
+# its own 0700 folders (no DAC_OVERRIDE). Grafana's fsGroup already gives it access.
+initChownData:
+  enabled: false
+
 # Only needs to read ConfigMaps in its own namespace.
 rbac:
   namespaced: true

@@ -1,0 +1,117 @@
+# grafana/loki 7.7.0, release "talha-loki" in talha-monitoring.
+# One single-binary Loki on worker2 with its data on a local volume.
+# Internal only: http://talha-loki.talha-monitoring.svc:3100
+#
+# Retention: 7 days for every log stream, enforced by the compactor (Loki does
+# not delete anything unless compactor.retention_enabled is true).
+# Ruler: alert/recording rules come from ConfigMaps labelled loki_rule=1 in
+# talha-monitoring (phase 5/6); alerts go to our Alertmanager, recorded series
+# are remote-written to our Prometheus.
+
+deploymentMode: SingleBinary
+
+loki:
+  auth_enabled: false          # single tenant ("fake")
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  schemaConfig:
+    configs:
+      - from: "2026-12-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+  limits_config:
+    retention_period: 168h
+    reject_old_samples: true
+    reject_old_samples_max_age: 168h
+    max_cache_freshness_per_query: 10m
+    split_queries_by_interval: 15m
+    query_timeout: 300s
+    volume_enabled: true
+    allow_structured_metadata: true
+  compactor:
+    working_directory: /var/loki/compactor
+    retention_enabled: true
+    delete_request_store: filesystem
+    compaction_interval: 10m
+    retention_delete_delay: 2h
+  # The chart only renders rulerConfig when its separate ruler component is on,
+  # so the single binary's ruler is configured here instead.
+  structuredConfig:
+    ruler:
+      storage:
+        type: local
+        local:
+          directory: /rules
+      rule_path: /var/loki/ruler-scratch
+      alertmanager_url: http://talha-prometheus-alertmanager.talha-monitoring.svc:9093
+      enable_api: true
+      enable_alertmanager_v2: true
+      wal:
+        dir: /var/loki/ruler-wal
+      remote_write:
+        enabled: true
+        clients:
+          prometheus:
+            url: http://talha-prometheus-server.talha-monitoring.svc/api/v1/write
+  pattern_ingester:
+    enabled: false
+
+singleBinary:
+  replicas: 1
+  nodeSelector:
+    kubernetes.io/hostname: k8s-c2213-worker2
+  persistence:
+    enabled: true
+    storageClass: openebs-hostpath
+    size: 10Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { memory: 1Gi }
+
+# Everything else in the chart is for the scalable/distributed modes.
+read:            { replicas: 0 }
+write:           { replicas: 0 }
+backend:         { replicas: 0 }
+ingester:        { replicas: 0 }
+querier:         { replicas: 0 }
+queryFrontend:   { replicas: 0 }
+queryScheduler:  { replicas: 0 }
+distributor:     { replicas: 0 }
+compactor:       { replicas: 0 }
+indexGateway:    { replicas: 0 }
+bloomGateway:    { replicas: 0 }
+bloomPlanner:    { replicas: 0 }
+bloomBuilder:    { replicas: 0 }
+patternIngester: { replicas: 0 }
+ruler:           { enabled: false, replicas: 0 }   # the single binary runs the ruler itself
+
+gateway:     { enabled: false }
+chunksCache: { enabled: false }
+resultsCache: { enabled: false }
+lokiCanary:  { enabled: false }
+test:        { enabled: false }
+minio:       { enabled: false }
+memcachedExporter: { enabled: false }
+
+monitoring:
+  selfMonitoring: { enabled: false }
+  serviceMonitor: { enabled: false }
+  dashboards:     { enabled: false }
+  rules:          { enabled: false }
+
+# Rules sidecar only reads ConfigMaps in this namespace: a Role, not a ClusterRole.
+rbac:
+  namespaced: true
+
+sidecar:
+  rules:
+    enabled: true
+    label: loki_rule
+    labelValue: "1"
+    folder: /rules/fake          # <rules dir>/<tenant>/ ; tenant is "fake" with auth off

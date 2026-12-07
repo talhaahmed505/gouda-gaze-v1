@@ -111,6 +111,41 @@ spec:
               mountPath: /config
               readOnly: true
 
+        # Ships the app's log files to Loki (config: alloy-sidecar.yaml). Its read
+        # positions live on the volume, so a restart does not re-send old lines.
+        # The UI stays on localhost; 12345 is already taken on worker1.
+        - name: alloy
+          image: grafana/alloy:v1.22.0
+          args:
+            - run
+            - /etc/alloy/config.alloy
+            - --storage.path=/var/lib/alloy/data
+            - --server.http.listen-addr=127.0.0.1:12346
+            - --stability.level=generally-available
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits:   { cpu: 500m, memory: 256Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /gouda-gaze/logs
+              subPath: logs
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/alloy/data
+              subPath: alloy
+            - name: alloy-config
+              mountPath: /etc/alloy
+              readOnly: true
+
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -118,3 +153,6 @@ spec:
         - name: go2rtc-config
           configMap:
             name: go2rtc-config
+        - name: alloy-config
+          configMap:
+            name: gouda-alloy-config
