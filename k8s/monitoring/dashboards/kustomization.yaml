@@ -17,3 +17,6 @@ configMapGenerator:
   - name: talha-dashboard-hardware
     files:
       - hardware.json
+  - name: talha-dashboard-containers
+    files:
+      - containers.json

@@ -1,11 +1,11 @@
 # grafana/alloy 1.16.0, release "talha-alloy" in talha-monitoring.
-# Ships container stdout/stderr to Loki: go2rtc, the fake camera, the monitoring
-# stack and system pods. The Gouda Gaze app's own logs come from its log files via
-# the sidecar in the app pod (k8s/gouda/alloy-sidecar.yaml), so its stdout is skipped.
+# Ships the stdout/stderr of the app's supporting containers to Loki: go2rtc and the
+# fake camera (api, mediamtx, looper). Nothing else: no Kubernetes/system pods, no
+# monitoring stack, no init containers. The Gouda Gaze app's own logs come from its
+# log files via the sidecar in the app pod (k8s/gouda/alloy-sidecar.yaml).
 #
 # One replica reads logs through the Kubernetes API (loki.source.kubernetes), so it
-# needs no host paths, no privileged access and no DaemonSet. Only our namespaces
-# and the system namespaces are read; other users' namespaces are not.
+# needs no host paths, no privileged access and no DaemonSet.
 
 crds:
   create: false        # podlogs.monitoring.grafana.com already exists (OpenEBS's Alloy)
@@ -31,18 +31,18 @@ alloy:
       discovery.kubernetes "pods" {
         role = "pod"
         namespaces {
-          names = ["talha-gouda", "talha-camera", "talha-monitoring", "kube-system", "calico-system"]
+          names = ["talha-gouda", "talha-camera"]
         }
       }
 
       discovery.relabel "pods" {
         targets = discovery.kubernetes.pods.targets
 
-        // The app container's logs come from its files (sidecar); skip its stdout.
+        // Only the app's supporting containers.
         rule {
           source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
-          regex         = "talha-gouda;app"
-          action        = "drop"
+          regex         = "talha-gouda;go2rtc|talha-camera;(api|mediamtx|looper)"
+          action        = "keep"
         }
         // Only running containers.
         rule {

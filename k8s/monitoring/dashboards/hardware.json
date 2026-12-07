@@ -1,7 +1,7 @@
 {
   "uid": "gouda-hardware",
   "title": "Hardware",
-  "description": "Node hardware for the 3-node lab cluster: CPU, memory, disk, network, temperatures, fans, pod placement.",
+  "description": "Node hardware for the 3-node lab cluster: CPU, memory, disk, network, temperatures, fans, and where the project pods run.",
   "tags": [
     "gouda-gaze",
     "hardware",
@@ -413,13 +413,13 @@
     },
     {
       "type": "stat",
-      "title": "Pods scheduled",
+      "title": "Project pods",
       "id": 7,
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "All pods on the node, every namespace (kube-state-metrics).",
+      "description": "Pods from the talha-* namespaces on each node (kube-state-metrics).",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -432,7 +432,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count by (node) (kube_pod_info{node=~\"$node\"})",
+          "expr": "count by (node) (kube_pod_info{namespace=~\"talha-.*\", node=~\"$node\"})",
           "legendFormat": "{{node}}",
           "refId": "A",
           "format": "time_series",
@@ -1901,7 +1901,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Pods per node",
+      "title": "Project pods per node",
       "id": 33,
       "datasource": {
         "type": "prometheus",
@@ -1920,7 +1920,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count by (node) (kube_pod_info{node=~\"$node\"})",
+          "expr": "count by (node) (kube_pod_info{namespace=~\"talha-.*\", node=~\"$node\"})",
           "legendFormat": "{{node}}",
           "refId": "A",
           "format": "time_series"

@@ -27,11 +27,13 @@ gouda/config.yaml         app settings ConfigMap + go2rtc.yaml ConfigMap
 gouda/pvc.yaml            local volume for instance/, snapshots/, logs/
 gouda/gouda-gaze.yaml     app + go2rtc + Alloy sidecar Deployment
 gouda/alloy-sidecar.yaml  Alloy config: tail the app's log files into Loki
+logviewer/logviewer.py    standalone web log viewer (stdlib Python)
+logviewer/logviewer.yaml  log viewer Deployment on worker1, port 8088
 monitoring/prometheus-values.yaml   Helm values: Prometheus, Alertmanager, kube-state-metrics, node-exporter
-monitoring/grafana-values.yaml      Helm values: Grafana, datasources, node/container dashboards
+monitoring/grafana-values.yaml      Helm values: Grafana, datasources, dashboard sidecar
 monitoring/dashboards/              our own Grafana dashboards (JSON) + kustomization that ships them as ConfigMaps
 monitoring/loki-values.yaml         Helm values: Loki single binary, 7-day retention, ruler
-monitoring/alloy-values.yaml        Helm values: Alloy collecting container stdout via the Kubernetes API
+monitoring/alloy-values.yaml        Helm values: Alloy collecting go2rtc and fake camera stdout via the Kubernetes API
 ```
 
 ## Phase 1: prep
@@ -201,20 +203,29 @@ Open `http://44.41.5.120:30300` and log in as `admin`.
 
 **Gouda Gaze / Hardware** (`/d/gouda-hardware`) covers the three OptiPlex nodes, filterable by node:
 
-- overview: node-exporter up, uptime, CPU busy, memory used, root disk used, pods per node,
+- overview: node-exporter up, uptime, CPU busy, memory used, root disk used, project pods per node,
   CPU package / NVMe / ambient temperature, CPU fan speed, and a hardware inventory table
 - CPU: busy %, load per thread, time by mode (user, system, iowait, ...)
 - memory: used %, used vs cache, memory pressure (PSI)
 - disk: NVMe throughput and busy %, filesystem used %
 - network: physical NIC traffic, errors and drops (Calico interfaces excluded)
 - thermals and fans: CPU package, NVMe, ambient and memory sensors, hottest core, fan RPM
-- pod placement: pods per node and a table of every `talha-*` pod with its node
+- pod placement: `talha-*` pods per node and a table of every `talha-*` pod with its node
 
-The **Infrastructure** folder has community dashboards:
+**Gouda Gaze / Containers** (`/d/gouda-containers`) covers only the project's containers
+(`app`, `go2rtc`, `alloy` sidecar, `logviewer`, and the fake camera's `api`, `mediamtx`, `looper`),
+filterable by container:
 
-- **Node Exporter Full**: per-node CPU, memory, disk, network, temperature
-- **Kubernetes / Views / Global, Namespaces, Nodes, Pods**: per-pod CPU, memory,
-  restarts and which node each pod runs on
+- status: ready, restarts, running time, and the last termination reason (OOMKilled, Error, ...)
+  of any container that restarted (empty table means nothing has restarted)
+- CPU: cores used, used vs limit, throttling
+- memory: working set, used vs limit
+
+Both are kept in git under `monitoring/dashboards/` and shipped as ConfigMaps; after editing them:
+
+```bash
+kubectl apply --server-side -k ~/k8s/monitoring/dashboards
+```
 
 Prometheus, Alertmanager and kube-state-metrics are internal only. To look at them:
 
@@ -230,11 +241,11 @@ Logs go to Loki (internal only, not a Grafana datasource). Two collectors:
 | Collector | Where | Collects | `source` label |
 |---|---|---|---|
 | Alloy sidecar | in the `gouda-gaze` pod | the app's log files: `http`, `auth`, `ptz`, `privacy`, `app` (`app-error.log` is a duplicate and skipped) | `logfile` |
-| Alloy (`talha-alloy`) | 1 pod on worker2 | stdout of every container in `talha-gouda` (except the app), `talha-camera`, `talha-monitoring`, `kube-system`, `calico-system` | `stdout` |
+| Alloy (`talha-alloy`) | 1 pod on worker2 | stdout of `go2rtc` (`talha-gouda`) and the fake camera's `api`, `mediamtx`, `looper` (`talha-camera`) | `stdout` |
 
 All logs are kept **7 days** (`retention_period: 168h`, deleted by the compactor).
-Lines older than 7 days are refused, so on its first start the collector logs a few
-`timestamp too old` errors for old system-pod history; that is expected.
+Lines older than 7 days are refused, so on its first start the collector may log a few
+`timestamp too old` errors for old container history; that is expected.
 
 ### 14. Install
 
@@ -285,6 +296,45 @@ curl -s localhost:3100/loki/api/v1/label/job/values
 
 With [`logcli`](https://grafana.com/docs/loki/latest/query/logcli/) installed:
 `logcli query --addr=http://localhost:3100 --since=1h '{logger="http"}'`.
+
+### 17. Log viewer web page
+
+A standalone read-only page at **http://44.41.5.110:8088** (no login; lab only).
+It does not touch the app: it mounts the app's log folder read-only and reads
+everything else from Loki.
+
+| Path | Shows |
+|---|---|
+| `/files/` | directory listing of the app's log files (incl. rotated `.1`-`.3`); each file: last N lines, text filter, auto-refresh, raw download |
+| `/loki/` | the app's files by logger and the go2rtc / fake camera containers, with line counts for the last hour |
+| `/loki/view` | lines for one of those streams, time range (15m-7d), text filter, auto-refresh |
+
+```bash
+cd ~/k8s
+kubectl -n talha-gouda create configmap logviewer \
+  --from-file=logviewer/logviewer.py --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -f logviewer/logviewer.yaml
+```
+
+After editing `logviewer.py`, rerun the `create configmap` line and
+`kubectl -n talha-gouda rollout restart deploy/logviewer`.
+
+### 18. Shortcuts on the nodes
+
+| Node | Link | Points to |
+|---|---|---|
+| worker1 | `~/gouda-logs` | the app's log files (readable without sudo) |
+| worker1 | `~/gouda-data` | the whole app volume: `instance/` (DB), `snapshots/`, `logs/`, `alloy/` |
+| worker2 | `~/loki-data` | Loki's storage (compressed chunks and index, not readable as text) |
+
+```bash
+ln -sfn /var/openebs/local/pvc-996bad60-c169-40be-b4d2-e1155f3ff8c2/logs ~/gouda-logs   # worker1
+ln -sfn /var/openebs/local/pvc-996bad60-c169-40be-b4d2-e1155f3ff8c2      ~/gouda-data   # worker1
+ln -sfn /var/openebs/local/pvc-a60e4e29-bf74-4d00-a80b-1b9da50a0b66      ~/loki-data    # worker2
+```
+
+The volume IDs change if a PVC is deleted and recreated
+(`kubectl get pv` shows the current ones).
 
 ## Fake camera failure switch
 

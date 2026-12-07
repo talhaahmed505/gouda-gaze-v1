@@ -70,38 +70,3 @@ sidecar:
     folderAnnotation: grafana_folder
     provider:
       foldersFromFilesStructure: true
-
-# Community dashboards for nodes and containers, downloaded at startup.
-dashboardProviders:
-  dashboardproviders.yaml:
-    apiVersion: 1
-    providers:
-      - name: infrastructure
-        folder: Infrastructure
-        type: file
-        disableDeletion: true
-        options:
-          path: /var/lib/grafana/dashboards/infrastructure
-
-dashboards:
-  infrastructure:
-    node-exporter-full:
-      gnetId: 1860
-      revision: 46
-      datasource: Prometheus
-    k8s-views-global:
-      gnetId: 15757
-      revision: 47
-      datasource: Prometheus
-    k8s-views-namespaces:
-      gnetId: 15758
-      revision: 48
-      datasource: Prometheus
-    k8s-views-nodes:
-      gnetId: 15759
-      revision: 40
-      datasource: Prometheus
-    k8s-views-pods:
-      gnetId: 15760
-      revision: 43
-      datasource: Prometheus

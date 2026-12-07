@@ -1,0 +1,65 @@
+# Standalone log viewer: http://44.41.5.110:8088 (no login; lab only).
+# Runs on worker1 next to the app so it can mount the app's log folder read-only
+# (local volumes are tied to one node), and reads everything else from Loki.
+#
+# The script comes from a ConfigMap:
+#   kubectl -n talha-gouda create configmap logviewer \
+#     --from-file=logviewer/logviewer.py --dry-run=client -o yaml | kubectl apply -f -
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logviewer
+  namespace: talha-gouda
+  labels:
+    app: logviewer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: logviewer
+  template:
+    metadata:
+      labels:
+        app: logviewer
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k8s-c2213-worker1
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet   # to resolve the Loki Service name
+      enableServiceLinks: false
+      containers:
+        - name: logviewer
+          image: python:3.12-slim
+          command: ["python", "-u", "/app/logviewer.py"]
+          env:
+            - { name: LOG_DIR,  value: /logs }
+            - { name: LOKI_URL, value: "http://talha-loki.talha-monitoring.svc:3100" }
+            - { name: PORT,     value: "8088" }
+          ports:
+            - name: http
+              containerPort: 8088
+          readinessProbe:
+            tcpSocket:
+              port: 8088
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits:   { cpu: 500m, memory: 256Mi }
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: data
+              mountPath: /logs
+              subPath: logs
+              readOnly: true
+      volumes:
+        - name: script
+          configMap:
+            name: logviewer
+        - name: data
+          persistentVolumeClaim:
+            claimName: gouda-gaze-data
+            readOnly: true
