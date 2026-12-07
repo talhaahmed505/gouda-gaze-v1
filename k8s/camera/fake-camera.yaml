@@ -1,0 +1,124 @@
+# Fake camera on worker2: HTTP API (api), RTSP server (mediamtx) and a video
+# publisher (looper) that streams views of gouda-heart.jpg.
+#   api writes /state (view, encoder settings, on-screen text) on PTZ, privacy and
+#   stream-settings calls; looper renders /views at startup and streams from them.
+#
+# Scripts and picture come from one ConfigMap:
+#   kubectl -n talha-camera create configmap fake-camera-api \
+#     --from-file=camera/mock_camera.py --from-file=camera/looper.sh \
+#     --from-file=camera/gouda-heart.jpg \
+#     --dry-run=client -o yaml | kubectl apply --server-side -f -
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-camera
+  namespace: talha-camera
+  labels:
+    app: fake-camera
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: fake-camera
+  template:
+    metadata:
+      labels:
+        app: fake-camera
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k8s-c2213-worker2
+      enableServiceLinks: false
+      containers:
+        - name: api
+          image: python:3.12-slim
+          command: ["python", "-u", "/app/mock_camera.py", "serve"]
+          env:
+            - name: TZ
+              value: UTC
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits:   { cpu: 200m, memory: 128Mi }
+          volumeMounts:
+            - name: api-files
+              mountPath: /app
+              readOnly: true
+            - name: state
+              mountPath: /state
+            - name: views
+              mountPath: /views
+              readOnly: true
+
+        - name: mediamtx
+          image: bluenviron/mediamtx:1.22.1
+          env:
+            # RTSP only, on 8554 (the Service maps 554 -> 8554)
+            - { name: MTX_RTMP,   value: "no" }
+            - { name: MTX_HLS,    value: "no" }
+            - { name: MTX_WEBRTC, value: "no" }
+            - { name: MTX_SRT,    value: "no" }
+          ports:
+            - name: rtsp
+              containerPort: 8554
+          readinessProbe:
+            tcpSocket:
+              port: rtsp
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits:   { cpu: 500m, memory: 128Mi }
+
+        - name: looper
+          image: linuxserver/ffmpeg:9.0.2
+          command: ["bash", "/app/looper.sh"]
+          resources:
+            requests: { cpu: 200m, memory: 128Mi }
+            limits:   { cpu: "2",  memory: 512Mi }
+          volumeMounts:
+            - name: api-files
+              mountPath: /app
+              readOnly: true
+            - name: state
+              mountPath: /state
+              readOnly: true
+            - name: views
+              mountPath: /views
+
+      volumes:
+        - name: api-files
+          configMap:
+            name: fake-camera-api
+        - name: state
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: views
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# CAM_IP has no port, so the app always uses HTTP 80 and RTSP 554 on this name:
+#   fake-camera.talha-camera.svc.cluster.local
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-camera
+  namespace: talha-camera
+  labels:
+    app: fake-camera
+spec:
+  selector:
+    app: fake-camera
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+    - name: rtsp
+      port: 554
+      targetPort: 8554

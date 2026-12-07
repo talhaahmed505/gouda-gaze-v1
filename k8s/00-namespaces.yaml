@@ -1,0 +1,24 @@
+# talha-gouda: app pod uses hostNetwork on worker1, which the baseline/restricted
+#              pod-security levels forbid, so it is labelled privileged.
+# talha-camera: fake camera, ordinary pods.
+# talha-monitoring: node-exporter and Alloy need host paths/ports (phase 3+).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: talha-gouda
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: talha-camera
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: talha-monitoring
+  labels:
+    pod-security.kubernetes.io/enforce: privileged

@@ -1,0 +1,12 @@
+# Keep secrets, runtime state and deployment files out of the image
+.git
+.env
+instance/
+logs/
+snapshots/
+__pycache__/
+*.pyc
+static/hls/
+docs/
+k8s/
+*.tar

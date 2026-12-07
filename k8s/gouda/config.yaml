@@ -1,0 +1,41 @@
+# Non-secret settings for the app and go2rtc.
+# Secrets (SECRET_KEY, CAM_USER, CAM_PASS) go in the gouda-gaze-secret Secret,
+# created by hand - see k8s/README.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gouda-gaze-config
+  namespace: talha-gouda
+data:
+  CAM_IP: fake-camera.talha-camera.svc.cluster.local
+  CAM_CHANNEL: "1"
+  PTZ_SPEED: "1"
+  PTZ_DURATION: "0.1"
+  HTTPS_ENABLED: "false"
+  # Log timestamps carry no zone; pin it so the log collector can parse them.
+  TZ: UTC
+---
+# Replaces the go2rtc.yaml baked into the repo. go2rtc expands ${VAR} from its env.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: go2rtc-config
+  namespace: talha-gouda
+data:
+  go2rtc.yaml: |
+    api:
+      listen: "127.0.0.1:1984"     # app.py hardcodes http://127.0.0.1:1984
+
+    # The pod shares worker1's network, so switch off listeners the app never uses.
+    rtsp:
+      listen: ""
+    srtp:
+      listen: ""
+
+    webrtc:
+      listen: ":8555"
+      candidates:
+        - 44.41.5.110:8555         # worker1, where browsers send media
+
+    streams:
+      cam: rtsp://${CAM_USER}:${CAM_PASS}@${CAM_IP}:554/cam/realmonitor?channel=1&subtype=0

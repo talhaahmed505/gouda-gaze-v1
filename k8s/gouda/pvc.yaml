@@ -1,0 +1,14 @@
+# One local volume for the app's state, mounted as instance/, snapshots/ and logs/.
+# openebs-hostpath binds it to the node of the first pod that uses it (worker1),
+# under /var/openebs/local on that node. The size is not enforced by hostpath.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gouda-gaze-data
+  namespace: talha-gouda
+spec:
+  storageClassName: openebs-hostpath
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi

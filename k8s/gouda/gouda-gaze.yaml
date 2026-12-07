@@ -1,0 +1,120 @@
+# Gouda Gaze on worker1: the Flask app and go2rtc in one pod sharing worker1's
+# network (as docker-compose's network_mode: host did).
+#   app     http://44.41.5.110:1122
+#   WebRTC  44.41.5.110:8555 tcp+udp
+#   go2rtc API stays on 127.0.0.1:1984 (not reachable from outside the node)
+#
+# Must stay at 1 replica: the login rate limiter keeps its counters in memory and
+# SQLite is a single file. Recreate stops the old pod before the new one starts,
+# so the two never fight over the ports or the database.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gouda-gaze
+  namespace: talha-gouda
+  labels:
+    app: gouda-gaze
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: gouda-gaze
+  template:
+    metadata:
+      labels:
+        app: gouda-gaze
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k8s-c2213-worker1
+      hostNetwork: true
+      # Needed with hostNetwork, or cluster DNS names (the fake camera) do not resolve.
+      dnsPolicy: ClusterFirstWithHostNet
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 10
+
+      initContainers:
+        # On a cold start the app reads the camera's privacy state once at import.
+        # Wait up to ~90 s for the camera, then start anyway (the app copes).
+        - name: wait-for-camera
+          image: busybox:1.37
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              for i in $(seq 1 30); do
+                if wget -q -T 3 -O /dev/null "http://$CAM_IP/"; then echo "camera up"; exit 0; fi
+                echo "waiting for camera ($i/30)"; sleep 3
+              done
+              echo "camera not reachable, starting anyway"
+          envFrom:
+            - configMapRef:
+                name: gouda-gaze-config
+
+      containers:
+        - name: app
+          image: gouda-gaze:0.1.0
+          imagePullPolicy: Never          # side-loaded on worker1 with ctr import
+          envFrom:
+            - configMapRef:
+                name: gouda-gaze-config
+            - secretRef:
+                name: gouda-gaze-secret
+          ports:
+            - name: http
+              containerPort: 1122
+              protocol: TCP
+          # TCP checks, not HTTP, so kubelet probes do not show up in http.log.
+          startupProbe:
+            tcpSocket:
+              port: 1122
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: 1122
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits:   { cpu: "1",  memory: 512Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /gouda-gaze/instance
+              subPath: instance
+            - name: data
+              mountPath: /gouda-gaze/snapshots
+              subPath: snapshots
+            - name: data
+              mountPath: /gouda-gaze/logs
+              subPath: logs
+
+        - name: go2rtc
+          image: alexxit/go2rtc:1.10.0
+          envFrom:
+            - configMapRef:
+                name: gouda-gaze-config
+            - secretRef:
+                name: gouda-gaze-secret
+          ports:
+            - name: webrtc-tcp
+              containerPort: 8555
+              protocol: TCP
+            - name: webrtc-udp
+              containerPort: 8555
+              protocol: UDP
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: "1",  memory: 256Mi }
+          volumeMounts:
+            - name: go2rtc-config
+              mountPath: /config
+              readOnly: true
+
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: gouda-gaze-data
+        - name: go2rtc-config
+          configMap:
+            name: go2rtc-config
